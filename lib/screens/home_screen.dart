@@ -581,6 +581,10 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget _buildNoteItem(Note note, NoteProvider provider) {
     final isSelected = provider.selectedNoteIds.contains(note.id);
     final isSelectionMode = provider.isSelectionMode;
+    final bool isFiltered = provider.isSearching ||
+        provider.selectedLabel != null ||
+        provider.showOnlyReminders;
+    final bool isReorderEnabled = !isFiltered && !isSelectionMode;
 
     // Định nghĩa tĩnh các hằng số màu sắc tránh gây rò rỉ bộ nhớ (memory allocation) khi render 60fps
     final Color selectBorderColor = _primary;
@@ -638,7 +642,9 @@ class _HomeScreenState extends State<HomeScreen> {
                 child: InkWell(
                   splashColor: selectBgColor,
                   highlightColor: Colors.transparent,
-                  onLongPress: _sortType == SortType.custom ? null : () => provider.toggleSelection(note.id),
+                  onLongPress: isReorderEnabled
+                      ? null
+                      : () => provider.toggleSelection(note.id),
                   onTap: () {
                     if (isSelectionMode) {
                       provider.toggleSelection(note.id);
@@ -931,8 +937,13 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget _buildNotesSliverSection(List<Note> notes, NoteProvider noteProvider, {bool isPinned = false}) {
-    final isCustomSort = _sortType == SortType.custom;
+
+  Widget _buildNotesSliverSection(List<Note> notes, NoteProvider noteProvider, {required bool isPinned}) {
+    final bool isFiltered = noteProvider.isSearching ||
+        noteProvider.selectedLabel != null ||
+        noteProvider.showOnlyReminders;
+
+    final bool enableReorder = !isFiltered && !noteProvider.isSelectionMode;
 
     return SliverPadding(
       padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -951,39 +962,60 @@ class _HomeScreenState extends State<HomeScreen> {
             );
           },
           child: _isGrid
-              ? _buildGridSection(notes, noteProvider, isPinned, isCustomSort)
-              : _buildListSection(notes, noteProvider, isPinned, isCustomSort),
+              ? _buildGridSection(notes, noteProvider, isPinned: isPinned, enableReorder: enableReorder)
+              : _buildListSection(notes, noteProvider, isPinned: isPinned, enableReorder: enableReorder),
         ),
       ),
     );
   }
 
-  Widget _buildGridSection(List<Note> notes, NoteProvider noteProvider, bool isPinned, bool isCustomSort) {
-    if (isCustomSort) {
+  Widget _buildGridSection(List<Note> notes, NoteProvider noteProvider, {required bool isPinned, required bool enableReorder}) {
+    if (enableReorder) {
       return LayoutBuilder(
-        key: ValueKey('grid_custom_${isPinned ? "pinned" : "normal"}'),
+        key: ValueKey('grid_custom_${isPinned ? "pinned" : "normal"}_${notes.length}'),
         builder: (context, constraints) {
           final cardWidth = (constraints.maxWidth - 8) / 2;
           return ReorderableWrap(
             spacing: 8.0,
             runSpacing: 8.0,
             controller: _scrollController,
-            onReorder: (oldIndex, newIndex) {
+            ignorePrimaryScrollController: true,
+            buildDraggableFeedback: _buildGridDragFeedback,
+            reorderAnimationDuration: const Duration(milliseconds: 120),
+            scrollAnimationDuration: const Duration(milliseconds: 120),
+            onReorder: (oldIndex, newIndex) async {
               int adjustedNewIndex = newIndex;
               if (newIndex > oldIndex) {
                 adjustedNewIndex -= 1;
               }
-              final note = notes[oldIndex];
-              if (!noteProvider.selectedNoteIds.contains(note.id)) {
+              if (adjustedNewIndex == oldIndex) {
+                final note = notes[oldIndex];
                 noteProvider.toggleSelection(note.id);
+              } else {
+                if (_sortType != SortType.custom) {
+                  await noteProvider.saveCustomSortOrder(
+                    noteProvider.pinnedNotes,
+                    noteProvider.normalNotes,
+                  );
+                  if (!context.mounted) return;
+                  setState(() {
+                    _sortType = SortType.custom;
+                  });
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text('Đã chuyển sang thứ tự sắp xếp tùy chỉnh', style: GoogleFonts.outfit()),
+                      duration: const Duration(seconds: 2),
+                      behavior: SnackBarBehavior.floating,
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                    ),
+                  );
+                }
+                noteProvider.reorderNotes(oldIndex, adjustedNewIndex, isPinned: isPinned);
               }
-              noteProvider.reorderNotes(oldIndex, adjustedNewIndex, isPinned: isPinned);
             },
             onNoReorder: (index) {
               final note = notes[index];
-              if (!noteProvider.selectedNoteIds.contains(note.id)) {
-                noteProvider.toggleSelection(note.id);
-              }
+              noteProvider.toggleSelection(note.id);
             },
             children: notes.map((note) {
               return SizedBox(
@@ -998,7 +1030,7 @@ class _HomeScreenState extends State<HomeScreen> {
     }
 
     return MasonryGridView.count(
-      key: ValueKey('grid_normal_${isPinned ? "pinned" : "normal"}'),
+      key: ValueKey('grid_normal_${isPinned ? "pinned" : "normal"}_${notes.length}'),
       shrinkWrap: true,
       physics: const NeverScrollableScrollPhysics(),
       crossAxisCount: 2,
@@ -1011,24 +1043,38 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget _buildListSection(List<Note> notes, NoteProvider noteProvider, bool isPinned, bool isCustomSort) {
-    if (isCustomSort) {
+  Widget _buildListSection(List<Note> notes, NoteProvider noteProvider, {required bool isPinned, required bool enableReorder}) {
+    if (enableReorder) {
       return ReorderableListView.builder(
-        key: ValueKey('list_custom_${isPinned ? "pinned" : "normal"}'),
+        key: ValueKey('list_custom_${isPinned ? "pinned" : "normal"}_${notes.length}'),
         shrinkWrap: true,
         physics: const NeverScrollableScrollPhysics(),
         itemCount: notes.length,
-        onReorderItem: (oldIndex, newIndex) {
+        proxyDecorator: _buildListDragFeedback,
+        onReorderItem: (oldIndex, newIndex) async {
           final note = notes[oldIndex];
-          if (!noteProvider.selectedNoteIds.contains(note.id)) {
+          if (newIndex == oldIndex || newIndex == oldIndex + 1) {
             noteProvider.toggleSelection(note.id);
-          }
-          noteProvider.reorderNotes(oldIndex, newIndex, isPinned: isPinned);
-        },
-        onReorderStart: (index) {
-          final note = notes[index];
-          if (!noteProvider.selectedNoteIds.contains(note.id)) {
-            noteProvider.toggleSelection(note.id);
+          } else {
+            if (_sortType != SortType.custom) {
+              await noteProvider.saveCustomSortOrder(
+                noteProvider.pinnedNotes,
+                noteProvider.normalNotes,
+              );
+              if (!mounted) return;
+              setState(() {
+                _sortType = SortType.custom;
+              });
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text('Đã chuyển sang thứ tự sắp xếp tùy chỉnh', style: GoogleFonts.outfit()),
+                  duration: const Duration(seconds: 2),
+                  behavior: SnackBarBehavior.floating,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                ),
+              );
+            }
+            noteProvider.reorderNotes(oldIndex, newIndex, isPinned: isPinned);
           }
         },
         itemBuilder: (context, index) {
@@ -1042,13 +1088,51 @@ class _HomeScreenState extends State<HomeScreen> {
     }
 
     return ListView.builder(
-      key: ValueKey('list_normal_${isPinned ? "pinned" : "normal"}'),
+      key: ValueKey('list_normal_${isPinned ? "pinned" : "normal"}_${notes.length}'),
       shrinkWrap: true,
       physics: const NeverScrollableScrollPhysics(),
       itemCount: notes.length,
       itemBuilder: (context, index) {
         return _buildNoteItem(notes[index], noteProvider);
       },
+    );
+  }
+
+  Widget _buildGridDragFeedback(BuildContext context, BoxConstraints constraints, Widget child) {
+    return Transform.scale(
+      scale: 1.04,
+      child: Material(
+        elevation: 8,
+        color: Colors.transparent,
+        shadowColor: Colors.black.withValues(alpha: 0.25),
+        borderRadius: BorderRadius.circular(12),
+        child: ConstrainedBox(
+          constraints: constraints,
+          child: child,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildListDragFeedback(Widget child, int index, Animation<double> animation) {
+    return AnimatedBuilder(
+      animation: animation,
+      builder: (BuildContext context, Widget? child) {
+        final double animValue = Curves.easeInOut.transform(animation.value);
+        final double scale = Tween<double>(begin: 1.0, end: 1.03).transform(animValue);
+        final double elevation = Tween<double>(begin: 0.0, end: 8.0).transform(animValue);
+        return Transform.scale(
+          scale: scale,
+          child: Material(
+            elevation: elevation,
+            color: Colors.transparent,
+            shadowColor: Colors.black.withValues(alpha: 0.25),
+            borderRadius: BorderRadius.circular(12),
+            child: child,
+          ),
+        );
+      },
+      child: child,
     );
   }
 }

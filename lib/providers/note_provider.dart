@@ -794,6 +794,82 @@ class NoteProvider extends ChangeNotifier {
     }
   }
 
+  Future<void> saveCustomSortOrder(List<Note> pinned, List<Note> normal) async {
+    _pinnedNotesList = List<Note>.from(pinned);
+    _notes = List<Note>.from(normal);
+
+    final updatedNotes = <Note>[];
+    for (int i = 0; i < _pinnedNotesList.length; i++) {
+      if (_pinnedNotesList[i].sortOrder != i) {
+        _pinnedNotesList[i] = _pinnedNotesList[i].copyWith(sortOrder: i, isSynced: false);
+        updatedNotes.add(_pinnedNotesList[i]);
+      }
+    }
+    for (int i = 0; i < _notes.length; i++) {
+      if (_notes[i].sortOrder != i) {
+        _notes[i] = _notes[i].copyWith(sortOrder: i, isSynced: false);
+        updatedNotes.add(_notes[i]);
+      }
+    }
+
+    notifyListeners();
+
+    if (updatedNotes.isNotEmpty) {
+      await _repository.updateNotesSortOrder(updatedNotes);
+    }
+  }
+
+  Future<void> moveNoteInCombinedList(
+    Note note, {
+    required int oldIndex,
+    required int adjustedNewIndex,
+    required bool willBePinned,
+    required List<dynamic> combinedItems,
+  }) async {
+    final newStatus = willBePinned ? 'pinned' : 'normal';
+    final updatedNote = note.copyWith(
+      status: newStatus,
+      isSynced: false,
+      updatedAt: DateTime.now(),
+    );
+
+    await _repository.saveNote(updatedNote);
+
+    final tempCombined = List<dynamic>.from(combinedItems);
+    tempCombined.removeAt(oldIndex);
+
+    int insertIndex = adjustedNewIndex;
+    if (insertIndex < 0) insertIndex = 0;
+    if (insertIndex > tempCombined.length) insertIndex = tempCombined.length;
+
+    tempCombined.insert(insertIndex, updatedNote);
+
+    final newPinned = tempCombined.whereType<Note>().where((n) => n.status == 'pinned').toList();
+    final newNormal = tempCombined.whereType<Note>().where((n) => n.status == 'normal').toList();
+
+    final updatedNotes = <Note>[];
+    for (int i = 0; i < newPinned.length; i++) {
+      if (newPinned[i].sortOrder != i) {
+        newPinned[i] = newPinned[i].copyWith(sortOrder: i, isSynced: false);
+        updatedNotes.add(newPinned[i]);
+      }
+    }
+    for (int i = 0; i < newNormal.length; i++) {
+      if (newNormal[i].sortOrder != i) {
+        newNormal[i] = newNormal[i].copyWith(sortOrder: i, isSynced: false);
+        updatedNotes.add(newNormal[i]);
+      }
+    }
+
+    _pinnedNotesList = newPinned;
+    _notes = newNormal;
+    notifyListeners();
+
+    if (updatedNotes.isNotEmpty) {
+      await _repository.updateNotesSortOrder(updatedNotes);
+    }
+  }
+
   void clearNotes() {
     _notes = [];
     _filtered = [];
